@@ -1,199 +1,207 @@
-import streamlit as st
 import random
-import textwrap
+from datetime import datetime, timezone
+from pathlib import Path
+
 import pandas as pd
-from datetime import datetime
-import csv
-import os
+import streamlit as st
 
-st.set_page_config(
-    page_title="Phishing Trainer SA",
-    page_icon="🛡️",
-    layout="centered",
-    initial_sidebar_state="expanded"
-)
+DATA_FILES = ["data/CEAS_08.csv", "data/Enron.csv"]
+MAX_BODY_CHARS = 550
+PAGES = ["🏠 Home", "🎯 Take the Quiz", "📊 My Scores", "ℹ️ About"]
 
-# Custom CSS for nicer look
-st.markdown("""
-    <style>
-    .stButton>button { width: 100%; }
-    .stRadio>label { font-size: 18px; }
-    </style>
-""", unsafe_allow_html=True)
+st.set_page_config(page_title="Phishing Trainer SA", page_icon="🛡️", layout="centered")
 
-# ====================== LOAD DATA ======================
+
+# ====================== DATA ======================
 @st.cache_data
 def load_data():
-    phishing = []
-    legit = []
-    files = ["data/CEAS_08.csv", "data/Enron.csv"]
-    for file in files:
-        if os.path.exists(file):
-            try:
-                df = pd.read_csv(file, encoding='latin1', on_bad_lines='skip')
-                phishing_mask = df['label'].astype(str).str.contains('1|phishing|spam', case=False, na=False)
-                phishing.extend(df[phishing_mask][['subject', 'body']].to_dict('records'))
-                legit.extend(df[~phishing_mask][['subject', 'body']].to_dict('records'))
-            except:
-                pass
-    return phishing, legit
+    """Return (unsafe, legitimate) emails. In the datasets, label 1 = phishing or spam."""
+    frames = []
+    for file in DATA_FILES:
+        if not Path(file).exists():
+            continue
+        df = pd.read_csv(file, encoding="latin1", on_bad_lines="skip")
+        if {"subject", "body", "label"} <= set(df.columns):
+            frames.append(df[["subject", "body", "label"]])
+    if not frames:
+        return [], []
 
-phishing_examples, legit_examples = load_data()
+    emails = pd.concat(frames, ignore_index=True)
+    # Some emails have no subject or no body. Keep only those we can show in full.
+    emails = emails.dropna(subset=["subject", "body"])
+    emails = emails[emails["body"].str.strip() != ""]
+    is_unsafe = pd.to_numeric(emails["label"], errors="coerce") == 1
+    columns = ["subject", "body"]
+    return (
+        emails.loc[is_unsafe, columns].to_dict("records"),
+        emails.loc[~is_unsafe, columns].to_dict("records"),
+    )
 
-# ====================== SESSION STATE ======================
-if "quiz_started" not in st.session_state:
-    st.session_state.quiz_started = False
-if "current_question" not in st.session_state:
-    st.session_state.current_question = 0
-if "score" not in st.session_state:
-    st.session_state.score = 0
-if "num_questions" not in st.session_state:
-    st.session_state.num_questions = 8
-if "current_subject" not in st.session_state:
-    st.session_state.current_subject = ""
-if "current_body" not in st.session_state:
-    st.session_state.current_body = ""
-if "current_is_phishing" not in st.session_state:
-    st.session_state.current_is_phishing = False
-
-# ====================== HELPERS ======================
-def generate_example(is_phishing):
-    if is_phishing and phishing_examples:
-        ex = random.choice(phishing_examples)
-    elif legit_examples:
-        ex = random.choice(legit_examples)
-    else:
-        ex = {"subject": "Test", "body": "Fallback"}
-    return ex["subject"], ex.get("body", "")[:550]
 
 def get_red_flags(subject, body):
-    text = (subject + " " + body).lower()
-    flags = []
-    if any(w in text for w in ["urgent", "immediately", "suspended", "locked", "verify now"]):
-        flags.append("🚨 Urgent / threatening language")
-    if any(w in text for w in ["click here", "update your", "confirm", "login"]):
-        flags.append("🔗 Suspicious call-to-action")
-    if any(w in text for w in ["password", "bank details", "card"]):
-        flags.append("💰 Asking for sensitive information")
-    if "winner" in text or "prize" in text or "refund" in text:
-        flags.append("🎁 Too-good-to-be-true")
-    return flags or ["No obvious red flags"]
+    """Simple keyword hints. They support the answer but do not decide it."""
+    text = f"{subject} {body}".lower()
+    checks = [
+        ("🚨 Urgent or threatening language",
+         ["urgent", "immediately", "suspended", "locked", "verify now"]),
+        ("🔗 Pushes you to click or log in",
+         ["click here", "update your", "confirm your", "login", "log in"]),
+        ("💰 Mentions sensitive information",
+         ["password", "bank details", "card number"]),
+        ("🎁 Sounds too good to be true",
+         ["winner", "prize", "refund"]),
+    ]
+    return [label for label, words in checks if any(word in text for word in words)]
 
-def save_score(score, total):
-    try:
-        with open('score_history.csv', 'a', newline='', encoding='utf-8') as f:
-            writer = csv.writer(f)
-            writer.writerow([datetime.now().strftime("%Y-%m-%d %H:%M"), score, total])
-    except:
-        pass
 
-# ====================== SIDEBAR ======================
-st.sidebar.title("🛡️ Phishing Trainer")
-page = st.sidebar.radio("Go to", ["🏠 Home", "🎯 Take the Quiz", "📊 My Scores", "ℹ️ About"])
+# ====================== QUIZ STATE ======================
+def start_quiz():
+    state = st.session_state
+    state.quiz = []
+    for _ in range(state.get("question_count", 8)):
+        is_phishing = random.choice([True, False])
+        email = random.choice(unsafe_emails if is_phishing else legitimate_emails)
+        state.quiz.append({**email, "is_phishing": is_phishing})
+    state.position = 0
+    state.score = 0
+    state.last_answer = None
 
-# ====================== HOME ======================
-if page == "🏠 Home":
+
+def submit_answer():
+    state = st.session_state
+    if state.last_answer is not None:
+        return
+    said_phishing = state[f"answer_{state.position}"] == "Yes"
+    correct = said_phishing == state.quiz[state.position]["is_phishing"]
+    state.score += int(correct)
+    state.last_answer = correct
+
+
+def next_question():
+    state = st.session_state
+    if state.last_answer is None:
+        return
+    state.position += 1
+    state.last_answer = None
+    if state.position == len(state.quiz):
+        state.history.append({
+            "Attempt": len(state.history) + 1,
+            "Finished (UTC)": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
+            "Score": state.score,
+            "Questions": len(state.quiz),
+            "Percent": round(100 * state.score / len(state.quiz)),
+        })
+
+
+def end_quiz():
+    st.session_state.quiz = None
+
+
+unsafe_emails, legitimate_emails = load_data()
+st.session_state.setdefault("quiz", None)
+st.session_state.setdefault("history", [])
+
+
+# ====================== PAGES ======================
+def show_home():
     st.title("🛡️ Phishing Awareness Trainer")
-    st.markdown("Train with **real** phishing emails from a 70k+ Kaggle dataset.")
-    st.info("Go to **Take the Quiz** in the sidebar to begin.")
+    st.write("Practise telling unsafe emails from legitimate ones, using real messages "
+             "from public research datasets.")
+    st.info("Open **Take the Quiz** in the menu to begin.")
 
-# ====================== QUIZ ======================
-elif page == "🎯 Take the Quiz":
+
+def show_question():
+    state = st.session_state
+    total = len(state.quiz)
+    email = state.quiz[state.position]
+    answered = state.last_answer is not None
+
+    st.progress((state.position + int(answered)) / total)
+    st.caption(f"Question {state.position + 1} of {total} · Score {state.score}")
+
+    # Shown as plain text so that links in real phishing emails cannot be clicked.
+    body = email["body"].strip()
+    if len(body) > MAX_BODY_CHARS:
+        body = body[:MAX_BODY_CHARS] + "…"
+    st.code(f"Subject: {email['subject']}\n\n{body}", language=None, wrap_lines=True)
+
+    st.radio("Is this email phishing or spam?", ["Yes", "No"],
+             key=f"answer_{state.position}", disabled=answered, horizontal=True)
+
+    if not answered:
+        st.button("Submit answer", type="primary", on_click=submit_answer)
+    else:
+        truth = "phishing or spam" if email["is_phishing"] else "legitimate"
+        if state.last_answer:
+            st.success(f"Correct. This email is {truth}.")
+        else:
+            st.error(f"Not quite. This email is {truth}.")
+
+        flags = get_red_flags(email["subject"], email["body"])
+        if flags and email["is_phishing"]:
+            st.write("**Warning signs in this email:**")
+        elif flags:
+            st.write("**It contains wording that can look suspicious, but it is legitimate:**")
+        elif email["is_phishing"]:
+            st.write("None of the common warning words appear here. "
+                     "Check the sender and any links before trusting an email.")
+        for flag in flags:
+            st.write(f"- {flag}")
+
+        is_last = state.position + 1 == total
+        st.button("See result" if is_last else "Next question",
+                  type="primary", on_click=next_question)
+
+    st.button("Quit quiz", on_click=end_quiz)
+
+
+def show_result():
+    result = st.session_state.history[-1]
+    st.subheader(f"You scored {result['Score']} out of {result['Questions']} ({result['Percent']}%)")
+    if result["Percent"] >= 90:
+        st.success("Excellent. You are hard to fool.")
+    elif result["Percent"] >= 70:
+        st.info("Good work. A little more practice will sharpen your eye.")
+    else:
+        st.warning("These are tricky. Try again and watch for the warning signs.")
+    st.button("Start a new quiz", type="primary", on_click=end_quiz)
+
+
+def show_quiz():
     st.title("🎯 Phishing Awareness Quiz")
-
-    if not st.session_state.quiz_started:
-        st.session_state.num_questions = st.slider("Number of questions", 5, 15, 8)
-        if st.button("🚀 Start New Quiz", type="primary"):
-            st.session_state.quiz_started = True
-            st.session_state.current_question = 0
-            st.session_state.score = 0
-            # Generate FIRST question immediately
-            is_phish = random.choice([True, False])
-            st.session_state.current_subject, st.session_state.current_body = generate_example(is_phish)
-            st.session_state.current_is_phishing = is_phish
-            st.rerun()
-
+    state = st.session_state
+    if not unsafe_emails or not legitimate_emails:
+        st.error("The email datasets could not be loaded. If you cloned this project, "
+                 "run `git lfs pull` and restart the app.")
+    elif state.quiz is None:
+        st.slider("Number of questions", 5, 15, 8, key="question_count")
+        st.button("Start quiz", type="primary", on_click=start_quiz)
+    elif state.position < len(state.quiz):
+        show_question()
     else:
-        q = st.session_state.current_question + 1
-        total = st.session_state.num_questions
+        show_result()
 
-        st.progress(q / total)
-        st.caption(f"Question {q} of {total}")
 
-        # Display the LOCKED question
-        st.subheader(f"Question {q}")
-        st.write(f"**Subject:** {st.session_state.current_subject}")
-        st.write("**Body:**")
-        st.write(textwrap.fill(st.session_state.current_body, width=80))
+def show_scores():
+    st.title("📊 My Scores")
+    history = st.session_state.history
+    if not history:
+        st.info("Finish a quiz to see your scores here.")
+        return
+    df = pd.DataFrame(history).set_index("Attempt")
+    st.dataframe(df)
+    if len(df) > 1:
+        st.line_chart(df["Percent"])
+    st.caption("Scores are private to you and clear when you close or refresh the page.")
 
-        # Answer radio — this will NOT change the question anymore
-        user_answer = st.radio(
-            "Is this email **phishing**?",
-            ["Yes", "No"],
-            key=f"radio_{st.session_state.current_question}"  # unique key
-        )
 
-        col1, col2 = st.columns([1, 1])
-        with col1:
-            if st.button("✅ Submit Answer", type="primary"):
-                correct = (user_answer == "Yes" and st.session_state.current_is_phishing) or \
-                          (user_answer == "No" and not st.session_state.current_is_phishing)
+def show_about():
+    st.title("ℹ️ About")
+    st.write("Built by Tumiso Phutiyagae in Mbombela, South Africa, with Python and Streamlit.")
+    st.write("The emails come from the public CEAS 2008 and Enron datasets. Their labels group "
+             "phishing and spam together, so some 'unsafe' examples are spam.")
 
-                if correct:
-                    st.session_state.score += 1
-                    st.success("✅ Correct!")
-                else:
-                    st.error("❌ Wrong!")
 
-                # Show explanation
-                st.caption("**Explanation & Red Flags:**")
-                for flag in get_red_flags(st.session_state.current_subject, st.session_state.current_body):
-                    st.caption(f"• {flag}")
-
-                # Move to next question
-                st.session_state.current_question += 1
-
-                if st.session_state.current_question >= st.session_state.num_questions:
-                    # Quiz finished
-                    percentage = int((st.session_state.score / st.session_state.num_questions) * 100)
-                    save_score(st.session_state.score, st.session_state.num_questions)
-
-                    st.success(f"🏆 Quiz Complete! Score: {st.session_state.score}/{st.session_state.num_questions} ({percentage}%)")
-                    if percentage >= 90:
-                        st.balloons()
-                        st.success("🌟 Phishing expert level!")
-                    elif percentage >= 70:
-                        st.warning("👍 Good job!")
-                    else:
-                        st.info("💡 More practice will help!")
-
-                    if st.button("Start New Quiz"):
-                        st.session_state.quiz_started = False
-                        st.rerun()
-                else:
-                    # Generate NEXT question and store it
-                    is_phish = random.choice([True, False])
-                    st.session_state.current_subject, st.session_state.current_body = generate_example(is_phish)
-                    st.session_state.current_is_phishing = is_phish
-                    st.rerun()
-
-        with col2:
-            if st.button("Restart Quiz"):
-                st.session_state.quiz_started = False
-                st.rerun()
-
-# ====================== SCORES & ABOUT (unchanged) ======================
-elif page == "📊 My Scores":
-    st.title("📊 Your Training History")
-    if os.path.exists("score_history.csv"):
-        df = pd.read_csv("score_history.csv", names=["Date", "Score", "Total"])
-        st.dataframe(df.sort_values("Date", ascending=False))
-        st.line_chart(df.set_index("Date")["Score"])
-    else:
-        st.info("Take a quiz first!")
-
-elif page == "ℹ️ About":
-    st.title("About")
-    st.markdown("Built by Tumiso in Mbombela using real Kaggle phishing emails + Streamlit.")
-
-st.sidebar.caption("Made in Mpumalanga • February 2026")
+st.sidebar.title("🛡️ Phishing Trainer")
+page = st.sidebar.radio("Go to", PAGES)
+dict(zip(PAGES, [show_home, show_quiz, show_scores, show_about]))[page]()

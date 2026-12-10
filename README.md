@@ -1,33 +1,51 @@
-# 🛡️ Phishing Simulator - Cyber Awareness Trainer
+# 🛡️ Phishing Awareness Trainer
 
-**Interactive web app to train yourself (and others) to spot real phishing emails.**
+A web quiz that helps people practise telling phishing and spam from legitimate email. It shows real messages from public research datasets, then explains each answer.
 
-Built by Tumiso in Mbombela, Mpumalanga — post-BICT portfolio project.
+**[Try the live demo](https://ttumiso182-phishing-simulator-trainer-app-gnjpxv.streamlit.app)** (if it is asleep, press the wake button and give it a minute)
 
-### 🌐 **Live Demo**
-[![Streamlit App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://ttumiso182-phishing-simulator-trainer-app-gnjpxv.streamlit.app)
+## What it does
 
-### Featuresgit 
-- Real 70k+ phishing & legit emails from Kaggle dataset
-- One-question-at-a-time quiz (no more changing questions!)
-- Instant feedback + red-flag explanations
-- Score history with charts
-- Clean, mobile-friendly web interface
+- Shows one email at a time and asks whether it is safe
+- Tells you straight away if you were right, and points out common warning signs
+- Tracks your scores for the session, privately for each visitor
+- Displays emails as plain text, so links in real phishing messages can't be clicked
 
-### Tech Stack
-- Python • Streamlit • pandas • colorama (terminal version) • Kaggle dataset
+## Run it locally
 
-### Future Plans
+You need Python 3.9 or later and [Git LFS](https://git-lfs.com), which stores the datasets.
 
-- AI-generated phishing emails (Hugging Face)S
-- South African scams (SARS, FNB, Capitec, etc.)
-- Certificate of completion (PDF download)
-- Leaderboard
-
-### How to Run Locally
 ```bash
+git lfs install
+git clone https://github.com/ttumiso182/phishing-simulator-trainer.git
+cd phishing-simulator-trainer
 pip install -r requirements.txt
 streamlit run app.py
+```
 
+There is also a terminal version: `python src/main.py`
 
+## Run the tests
 
+```bash
+pip install pytest
+pytest
+```
+
+The tests use a few made-up emails, so they don't need the datasets.
+
+## Limitations
+
+- The datasets (CEAS 2008 and Enron) label phishing and spam together, so some "unsafe" examples are spam.
+- The emails are old and mostly from outside South Africa.
+- Warning signs come from simple keyword checks. They are hints, not a phishing detector.
+
+## Next step
+
+Add examples based on common South African scams, such as fake SARS refunds and bank alerts.
+
+## Built with
+
+Python, Streamlit, pandas
+
+Built by [Tumiso Phutiyagae](https://github.com/ttumiso182) in Mbombela, South Africa.
